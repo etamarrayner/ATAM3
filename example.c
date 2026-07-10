@@ -121,8 +121,12 @@ void run_tracer(pid_t child_pid, unsigned long addr, int nr_params)
 {
     int wait_status;
     struct user_regs_struct regs;
-
     wait(&wait_status);
+    unsigned long instr = ptrace(PTRACE_PEEKTEXT, child_pid, addr, NULL);
+    if((instr & 0xff) == 0x55) {
+        printf("PRF:: This function starts by pushing rbp\n");
+    }
+    //Part c
 
     // TODO: Implement tracing logic
 }
@@ -149,7 +153,14 @@ int main(int argc, char* const argv[])
     free(file_content);
 
     // TODO: check if symbol was found
+    if(addr) {//if addr > 0 then symbol was found
+        printf("PRF:: symbol address is %#lX\n", addr);
+    }
 
+    else {
+        printf("PRF:: symbol not found\n");
+        return 1;
+    }
     // Launch the target program
     pid_t child_pid = run_target(argv + 3);
 
