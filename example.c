@@ -74,14 +74,42 @@ void* get_elf_content(const char* sym_name, const char* file_name)
         return NULL;
     }
     close(elf_fd);
-
     return file_content;
 }
 
-unsigned long parse_elf(const char* target_sym, void* file_contents)
+unsigned long   parse_elf(const char* target_sym, void* file_contents)
 {
     // TODO: Look up target_sym address in the elf binary and return its virtual
     // address. Return 0 if not found.
+
+    Elf64_Ehdr *header = (Elf64_Ehdr *)file_contents;
+    Elf64_Off section_header_table_offset = header->e_shoff;
+    Elf64_Shdr* section_header_table_start = (Elf64_Shdr *)((char*)file_contents+section_header_table_offset);
+    Elf64_Shdr* sh_strtab_header = &section_header_table_start[header->e_shstrndx];
+    char* sh_strtab = (char*)file_contents + sh_strtab_header->sh_offset;
+    Elf64_Sym* symtab = NULL;
+    char* strtab = NULL;
+    int num_of_symbols = 0;
+    for(int i = 0; i < header->e_shnum; i++) {
+        Elf64_Shdr* section_entry = &section_header_table_start[i];
+        int section_name_index = section_entry->sh_name;
+        char* section_name = sh_strtab + section_name_index;
+        if(strcmp(section_name, ".symtab") == 0) {
+            symtab = (Elf64_Sym*)((char*)file_contents + section_entry->sh_offset);
+            num_of_symbols = section_entry->sh_size / section_entry->sh_entsize;
+        }
+        if(strcmp(section_name, ".strtab") == 0) {
+            strtab = (char*)file_contents + section_entry->sh_offset;
+        }
+    }
+    for(int i = 0; i < num_of_symbols; i++) {
+        Elf64_Sym* sym_entry = &symtab[i];
+        int symbol_name_index = sym_entry->st_name;
+        char* symbol_name = strtab + symbol_name_index;
+        if(strcmp(symbol_name, target_sym) == 0) {
+            return sym_entry->st_value;
+        }
+    }
 
     return 0;
 }
