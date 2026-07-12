@@ -15,6 +15,8 @@
 #include <syscall.h>
 #include <unistd.h>
 
+
+
 /*
  * Fork a child process and set it up for tracing.
  * Replaces the child's image with the target program.
@@ -118,43 +120,102 @@ unsigned long   parse_elf(const char* target_sym, void* file_contents, Elf64_Xwo
 /*
  * Main debugger tracing loop.
  */
-void run_tracer(pid_t child_pid, unsigned long addr, int nr_params, Elf64_Xword funct_size)
-{
+void get_param_regs_formatted(struct user_regs_struct* regs, const int nr_params, char* params) {
+    int param_regs[6] = {regs->rdi, regs->rsi, regs->rdx, regs->rcx, regs->r8, regs->r9};
+    params[0] = '\0';
+    char str[12];
+    for(int i = 0; i < nr_params; i++) {
+        if(i > 0) {
+            strcat(params, ", ");
+        }
+        sprintf(str, "%d", param_regs[i]);
+        strcat(params, str);
+    }
+}
+
+void print_recursive_call(struct user_regs_struct* regs, const int nr_params) {
+    char params[96];
+    get_param_regs_formatted(regs, nr_params, params);
+    printf("PRF::    entered recursive call with (%s)\n", params);
+}
+
+void print_initial_call(struct user_regs_struct *regs, const int nr_params, const int call_counter) {
+    char params[96];
+    printf("num params: %d\n", nr_params);
+    get_param_regs_formatted(regs, nr_params, params);
+    printf("PRF:: run #%d called with (%s):\n",call_counter, params);
+}
+
+void run_tracer(pid_t child_pid, unsigned long addr, int nr_params, Elf64_Xword funct_size) {
     // TODO: Implement tracing logic
 
     int wait_status;
     struct user_regs_struct regs;
     wait(&wait_status);
+    int call_counter = 1;
     unsigned long data = ptrace(PTRACE_PEEKTEXT, child_pid, addr, NULL);
     if((data & 0xff) == 0x55) {
         printf("PRF:: This function starts by pushing rbp\n");
-    }
-    //Part c
+    }//end of part b
+
     unsigned long data_trap = (data & 0xFFFFFFFFFFFFFF00) | 0xCC;
     ptrace(PTRACE_POKETEXT, child_pid, (void*)addr, (void*)data_trap);
     ptrace(PTRACE_CONT, child_pid, NULL, NULL);
     wait(&wait_status);
-    ptrace(PTRACE_GETREGS, child_pid, NULL, &regs);
-    unsigned long ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, regs.rsp, NULL);
-    if(ret_addr > addr && ret_addr <= addr+funct_size) {
-        print_recursive_call(&regs);
-    }
-    else {
-        unsigned long current_rbp = regs.rbp;
-        while(current_rbp > 0) {
-            ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp+8,NULL);
-            if(ret_addr > addr && ret_addr <= addr+funct_size) {
-                print_recursive_call(&regs);
-                break;
-            }
-            current_rbp = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp, NULL);
-        }
-        //if exited then rbp=0 and we need to print the initial
-        if(current_rbp) {
-            
-        }
-    }
+    unsigned long target_ret_addr = 0;
+    unsigned long orig_ret_data = 0;
+    unsigned long target_rsp = 0;
 
+    while(WIFSTOPPED(wait_status) != 0) { //from waitstatus.h: /* Nonzero if STATUS indicates the child is stopped.  */
+        ptrace(PTRACE_GETREGS, child_pid, NULL, &regs);
+        if (regs.rip - 1 == addr){
+            //printf("entered our target func\n");
+            unsigned long ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, regs.rsp, NULL);
+            if(ret_addr > addr && ret_addr <= addr+funct_size) {
+                print_recursive_call(&regs, nr_params);
+            }
+            else {
+                unsigned long current_rbp = regs.rbp;
+                while(current_rbp > 0) {
+                    ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp+8,NULL);
+                    if(ret_addr > addr && ret_addr <= addr+funct_size) {
+                        print_recursive_call(&regs, nr_params);
+                        break;
+                    }
+                    current_rbp = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp, NULL);
+                }
+                if(current_rbp == 0) {
+                    //printf("not recursive\n");
+                    target_rsp = regs.rsp + 8;
+                    target_ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, (void*)regs.rsp, NULL);
+                    orig_ret_data = ptrace(PTRACE_PEEKTEXT, child_pid, (void*)target_ret_addr, NULL);
+                    unsigned long ret_trap = (orig_ret_data & 0xFFFFFFFFFFFFFF00) | 0xCC;
+                    ptrace(PTRACE_POKETEXT, child_pid, (void*)target_ret_addr, (void*)ret_trap);
+                    print_initial_call(&regs, nr_params, call_counter);
+                    call_counter++;
+                }
+            }
+            ptrace(PTRACE_POKETEXT, child_pid, (void*)addr, (void*)data);
+            regs.rip -= 1;
+            ptrace(PTRACE_SETREGS, child_pid, NULL, &regs);
+            ptrace(PTRACE_SINGLESTEP, child_pid, NULL, NULL);
+            wait(&wait_status);
+            ptrace(PTRACE_POKETEXT, child_pid, (void*)addr, (void*)data_trap);
+        }
+        else if (regs.rip -1 == target_ret_addr) {
+            //printf("catched trap\n");
+            if(regs.rip - 1 == target_ret_addr && regs.rsp == target_rsp){
+                //we know that we are returning from the outer call
+                printf("PRF::  call to function returned with %d\n", regs.rax);
+                ptrace(PTRACE_POKETEXT, child_pid, (void*)target_ret_addr, (void*)orig_ret_data);
+                regs.rip--;
+                ptrace(PTRACE_SETREGS, child_pid, NULL, &regs);
+            }
+        }
+        ptrace(PTRACE_CONT, child_pid, NULL, NULL);
+        wait(&wait_status);
+
+    }
 }
 
 int main(int argc, char* const argv[])
