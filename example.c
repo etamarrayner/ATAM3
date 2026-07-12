@@ -77,7 +77,7 @@ void* get_elf_content(const char* sym_name, const char* file_name)
     return file_content;
 }
 
-unsigned long   parse_elf(const char* target_sym, void* file_contents)
+unsigned long   parse_elf(const char* target_sym, void* file_contents, Elf64_Xword* func_size)
 {
     // TODO: Look up target_sym address in the elf binary and return its virtual
     // address. Return 0 if not found.
@@ -107,6 +107,7 @@ unsigned long   parse_elf(const char* target_sym, void* file_contents)
         int symbol_name_index = sym_entry->st_name;
         char* symbol_name = strtab + symbol_name_index;
         if(strcmp(symbol_name, target_sym) == 0) {
+            *func_size = sym_entry->st_size;
             return sym_entry->st_value;
         }
     }
@@ -117,18 +118,43 @@ unsigned long   parse_elf(const char* target_sym, void* file_contents)
 /*
  * Main debugger tracing loop.
  */
-void run_tracer(pid_t child_pid, unsigned long addr, int nr_params)
+void run_tracer(pid_t child_pid, unsigned long addr, int nr_params, Elf64_Xword funct_size)
 {
+    // TODO: Implement tracing logic
+
     int wait_status;
     struct user_regs_struct regs;
     wait(&wait_status);
-    unsigned long instr = ptrace(PTRACE_PEEKTEXT, child_pid, addr, NULL);
-    if((instr & 0xff) == 0x55) {
+    unsigned long data = ptrace(PTRACE_PEEKTEXT, child_pid, addr, NULL);
+    if((data & 0xff) == 0x55) {
         printf("PRF:: This function starts by pushing rbp\n");
     }
     //Part c
+    unsigned long data_trap = (data & 0xFFFFFFFFFFFFFF00) | 0xCC;
+    ptrace(PTRACE_POKETEXT, child_pid, (void*)addr, (void*)data_trap);
+    ptrace(PTRACE_CONT, child_pid, NULL, NULL);
+    wait(&wait_status);
+    ptrace(PTRACE_GETREGS, child_pid, NULL, &regs);
+    unsigned long ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, regs.rsp, NULL);
+    if(ret_addr > addr && ret_addr <= addr+funct_size) {
+        print_recursive_call(&regs);
+    }
+    else {
+        unsigned long current_rbp = regs.rbp;
+        while(current_rbp > 0) {
+            ret_addr = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp+8,NULL);
+            if(ret_addr > addr && ret_addr <= addr+funct_size) {
+                print_recursive_call(&regs);
+                break;
+            }
+            current_rbp = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp, NULL);
+        }
+        //if exited then rbp=0 and we need to print the initial
+        if(current_rbp) {
+            
+        }
+    }
 
-    // TODO: Implement tracing logic
 }
 
 int main(int argc, char* const argv[])
@@ -147,7 +173,8 @@ int main(int argc, char* const argv[])
     void* file_content = get_elf_content(sym_name, file_name);
 
     // Find the symbol address
-    unsigned long addr = parse_elf(sym_name, file_content);
+    Elf64_Xword func_size;
+    unsigned long addr = parse_elf(sym_name, file_content, &func_size);
 
     // Free the allocated memory
     free(file_content);
@@ -165,7 +192,7 @@ int main(int argc, char* const argv[])
     pid_t child_pid = run_target(argv + 3);
 
     // Run the tracer
-    run_tracer(child_pid, addr, nr_params);
+    run_tracer(child_pid, addr, nr_params, func_size);
 
     return 0;
 }
