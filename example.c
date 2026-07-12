@@ -136,12 +136,12 @@ void get_param_regs_formatted(struct user_regs_struct* regs, const int nr_params
 void print_recursive_call(struct user_regs_struct* regs, const int nr_params) {
     char params[96];
     get_param_regs_formatted(regs, nr_params, params);
-    printf("PRF::    entered recursive call with (%s)\n", params);
+    printf("PRF::     entered recursive call with (%s)\n", params);
 }
 
 void print_initial_call(struct user_regs_struct *regs, const int nr_params, const int call_counter) {
     char params[96];
-    printf("num params: %d\n", nr_params);
+    //printf("num params: %d\n", nr_params);
     get_param_regs_formatted(regs, nr_params, params);
     printf("PRF:: run #%d called with (%s):\n",call_counter, params);
 }
@@ -182,7 +182,9 @@ void run_tracer(pid_t child_pid, unsigned long addr, int nr_params, Elf64_Xword 
                         print_recursive_call(&regs, nr_params);
                         break;
                     }
-                    current_rbp = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp, NULL);
+                    long next_rbp = ptrace(PTRACE_PEEKTEXT, child_pid, current_rbp, NULL);
+                    if (next_rbp == -1) break;
+                    current_rbp = next_rbp;
                 }
                 if(current_rbp == 0) {
                     //printf("not recursive\n");
@@ -206,10 +208,24 @@ void run_tracer(pid_t child_pid, unsigned long addr, int nr_params, Elf64_Xword 
             //printf("catched trap\n");
             if(regs.rip - 1 == target_ret_addr && regs.rsp == target_rsp){
                 //we know that we are returning from the outer call
-                printf("PRF::  call to function returned with %d\n", regs.rax);
+                printf("PRF::   call to function returned with %d\n", regs.rax);
                 ptrace(PTRACE_POKETEXT, child_pid, (void*)target_ret_addr, (void*)orig_ret_data);
                 regs.rip--;
                 ptrace(PTRACE_SETREGS, child_pid, NULL, &regs);
+                target_ret_addr = 0;
+                ptrace(PTRACE_SINGLESTEP, child_pid, NULL, NULL);
+                wait(&wait_status);
+            }
+            else {
+                ptrace(PTRACE_POKETEXT, child_pid, (void*)target_ret_addr, (void*)orig_ret_data);
+                regs.rip--;
+                ptrace(PTRACE_SETREGS, child_pid, NULL, &regs);
+
+                ptrace(PTRACE_SINGLESTEP, child_pid, NULL, NULL);
+                wait(&wait_status);
+
+                unsigned long ret_trap = (orig_ret_data & 0xFFFFFFFFFFFFFF00) | 0xCC;
+                ptrace(PTRACE_POKETEXT, child_pid, (void*)target_ret_addr, (void*)ret_trap);
             }
         }
         ptrace(PTRACE_CONT, child_pid, NULL, NULL);
@@ -242,7 +258,7 @@ int main(int argc, char* const argv[])
 
     // TODO: check if symbol was found
     if(addr) {//if addr > 0 then symbol was found
-        printf("PRF:: symbol address is %#lX\n", addr);
+        printf("PRF:: symbol address is 0x%lX\n", addr);
     }
 
     else {
